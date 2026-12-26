@@ -1,0 +1,87 @@
+name: Build old-UI HGhubX (unsigned ipa)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-oldui
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    name: iOS unsigned build
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      APPLE_DEVELOPMENT_TEAM: "ABCDE12345"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify source package
+        run: |
+          set -euo pipefail
+          ls -l hghubx_oldui_source.zip
+          unzip -tq hghubx_oldui_source.zip > /dev/null
+          unzip -p hghubx_oldui_source.zip src-tauri/src/lines.rs | grep -q 'y03110619.github.io'
+          echo "source zip OK (lines read from y03110619.github.io publish.js)"
+
+      - name: Unpack source
+        run: |
+          unzip -q hghubx_oldui_source.zip -d srcpkg
+          ls srcpkg | head -20
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: srcpkg/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: swatinem/rust-cache@v2.9.3
+        continue-on-error: true
+        timeout-minutes: 8
+        with:
+          workspaces: srcpkg/src-tauri -> target
+          key: ios-oldui
+
+      - name: Install deps and build frontend
+        working-directory: srcpkg
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Init iOS project (orientations + ATS)
+        working-directory: srcpkg
+        run: |
+          pnpm tauri ios init --ci
+          for plist in $(find src-tauri/gen/apple -name "Info.plist" 2>/dev/null); do
+            for key in "UISupportedInterfaceOrientations" "UISupportedInterfaceOrientations~iphone" "UISupportedInterfaceOrientations~ipad"; do
+              /usr/libexec/PlistBuddy -c "Delete :${key}" "$plist" 2>/dev/null || true
+              /usr/libexec/PlistBuddy -c "Add :${key} array" "$plist"
+              /usr/libexec/PlistBuddy -c "Add :${key}:0 string UIInterfaceOrientationPortrait" "$plist"
+              /usr/libexec/PlistBuddy -c "Add :${key}:1 string UIInterfaceOrientationLandscapeLeft" "$plist"
+              /usr/libexec/PlistBuddy -c "Add :${key}:2 string UIInterfaceOrientationLandscapeRight" "$plist"
+            done
+            /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$plist"
+          done
+
+      - name: Build unsigned IPA
+        working-directory: srcpkg
+        shell: bash
+        env:
+          APP_VERSION: "3.2.5"
+        run: bash scripts/build-ios-unsigned.sh "$APP_VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HGhubX-oldUI-ipa
+          path: srcpkg/artifacts/*
+          if-no-files-found: error
